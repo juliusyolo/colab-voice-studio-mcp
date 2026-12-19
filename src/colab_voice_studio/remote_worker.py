@@ -228,10 +228,11 @@ def _pip_install(packages: List[str], *, no_deps: bool = False, keep_core: bool 
 
     importlib.invalidate_caches()
     after = _snapshot_core_versions()
-    changed = [k for k in ("transformers", "accelerate", "huggingface_hub", "tokenizers", "safetensors") if before.get(k) != after.get(k)]
+    changed = [k for k in ("transformers", "accelerate", "huggingface_hub") if before.get(k) != after.get(k)]
     if changed:
         print(f"[voice-worker] Core packages updated ({', '.join(changed)}); refreshing in-process modules...", flush=True)
-        _purge_modules(("transformers", "accelerate", "huggingface_hub", "tokenizers", "peft", "safetensors"))
+        # Never purge Rust PyO3 extensions (safetensors, tokenizers) as PyO3 cannot re-init in-process
+        _purge_modules(("transformers", "accelerate", "huggingface_hub", "peft"))
 
 
 def _apt_install(packages: List[str]) -> None:
