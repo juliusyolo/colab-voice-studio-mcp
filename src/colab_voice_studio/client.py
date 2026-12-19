@@ -57,6 +57,7 @@ _TRANSIENT_NET_PATTERNS = (
     "connectionreseterror",
     "connection aborted",
     "connection reset by peer",
+    "connection was lost",
     "remotedisconnected",
     "ssleoferror",
     "unexpected eof while reading",
@@ -251,6 +252,16 @@ class ColabVoiceClient:
                                 if not line.startswith(RESULT_SENTINEL):
                                     sys.stdout.write(f"{tag}{line}")
                                     sys.stdout.flush()
+                                if "Connection was lost." in line:
+                                    # google-colab-cli can hang after printing RuntimeError: Connection was lost.
+                                    def _kill_if_hung() -> None:
+                                        time.sleep(3.0)
+                                        if proc.poll() is None:
+                                            try:
+                                                proc.kill()
+                                            except Exception:
+                                                pass
+                                    threading.Thread(target=_kill_if_hung, daemon=True).start()
                         finally:
                             try:
                                 pipe.close()
@@ -1078,7 +1089,7 @@ class ColabVoiceClient:
     def restart_kernel(self, session_name: Optional[str] = None) -> Dict[str, Any]:
         name = session_name or self.config.session_name
         with self._session_lock(name):
-            res = self._run_colab(["restart", "-s", name], timeout=90, retry_transient=True)
+            res = self._run_colab(["restart-kernel", "-s", name], timeout=90, retry_transient=True)
         return {"ok": True, "session": name, "output": (res.stdout + "\n" + res.stderr).strip()}
 
     def stop_session(self, session_name: Optional[str] = None, *, stop_all: bool = False) -> Dict[str, Any]:

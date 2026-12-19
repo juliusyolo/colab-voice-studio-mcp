@@ -38,7 +38,7 @@ from typing import Any, Dict, List, Optional, Tuple
 RESULT_SENTINEL = "__COLAB_VOICE_STUDIO_RESULT_JSON__:"
 
 BASE_AUDIO_PIP_DEPS = [
-    "transformers>=4.51.0",
+    "transformers>=4.57.3,<5.0.0",
     "accelerate>=1.3.0",
     "huggingface_hub>=0.30.0",
     "hf_xet>=1.0.0",
@@ -169,20 +169,69 @@ def clear_model_cache() -> None:
         pass
 
 
-def _pip_install(packages: List[str]) -> None:
+def _snapshot_core_versions() -> Dict[str, Optional[str]]:
+    out: Dict[str, Optional[str]] = {}
+    for pkg in ("torch", "torchaudio", "torchvision", "transformers", "accelerate", "huggingface_hub", "tokenizers", "safetensors"):
+        try:
+            out[pkg] = importlib.metadata.version(pkg)
+        except Exception:
+            out[pkg] = None
+    return out
+
+
+def _pip_install(packages: List[str], *, no_deps: bool = False, keep_core: bool = True) -> None:
+    before = _snapshot_core_versions()
     uv_bin = shutil.which("uv")
-    if uv_bin:
-        cmd = [uv_bin, "pip", "install", "--python", sys.executable, "--quiet"] + packages
-    else:
-        cmd = [sys.executable, "-m", "pip", "install", "-q"] + packages
-    print(f"[voice-worker] Installing packages: {' '.join(packages)}", flush=True)
-    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
-    if proc.returncode != 0 and uv_bin:
-        cmd = [sys.executable, "-m", "pip", "install", "-q"] + packages
-        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
-    if proc.returncode != 0:
-        raise RuntimeError(f"Package installation failed:\n{proc.stderr[-1500:]}")
+    constraints_path: Optional[str] = None
+    extra_flags: List[str] = []
+    if no_deps:
+        extra_flags.append("--no-deps")
+    elif keep_core:
+        lines: List[str] = []
+        for core_pkg in ("torch", "torchaudio", "torchvision"):
+            if before.get(core_pkg):
+                lines.append(f"{core_pkg}=={before[core_pkg]}")
+        lines.append("transformers>=4.57.3,<5.0.0")
+        if lines:
+            fd, constraints_path = tempfile.mkstemp(prefix="voice_constraints_", suffix=".txt")
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write("\n".join(lines) + "\n")
+            extra_flags.extend(["-c", constraints_path])
+
+    print(f"[voice-worker] Installing packages: {' '.join(packages)}{' (--no-deps)' if no_deps else ''}", flush=True)
+    try:
+        with _Heartbeat("installing packages", interval_sec=15.0):
+            if uv_bin:
+                cmd = [uv_bin, "pip", "install", "--python", sys.executable, "--quiet"] + extra_flags + packages
+            else:
+                cmd = [sys.executable, "-m", "pip", "install", "-q"] + extra_flags + packages
+            proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+            if proc.returncode != 0 and constraints_path and not no_deps:
+                # Retry without constraints if a package has an unavoidable transitive pin
+                plain_cmd = (
+                    [uv_bin, "pip", "install", "--python", sys.executable, "--quiet"] + packages
+                    if uv_bin
+                    else [sys.executable, "-m", "pip", "install", "-q"] + packages
+                )
+                proc = subprocess.run(plain_cmd, capture_output=True, text=True, check=False)
+            if proc.returncode != 0 and uv_bin:
+                pip_cmd = [sys.executable, "-m", "pip", "install", "-q"] + (["--no-deps"] if no_deps else []) + packages
+                proc = subprocess.run(pip_cmd, capture_output=True, text=True, check=False)
+        if proc.returncode != 0:
+            raise RuntimeError(f"Package installation failed:\n{proc.stderr[-1500:]}")
+    finally:
+        if constraints_path:
+            try:
+                os.unlink(constraints_path)
+            except OSError:
+                pass
+
     importlib.invalidate_caches()
+    after = _snapshot_core_versions()
+    changed = [k for k in ("transformers", "accelerate", "huggingface_hub", "tokenizers", "safetensors") if before.get(k) != after.get(k)]
+    if changed:
+        print(f"[voice-worker] Core packages updated ({', '.join(changed)}); refreshing in-process modules...", flush=True)
+        _purge_modules(("transformers", "accelerate", "huggingface_hub", "tokenizers", "peft", "safetensors"))
 
 
 def _apt_install(packages: List[str]) -> None:
@@ -222,10 +271,13 @@ def _ensure_base_deps(*, need_bnb: bool = False) -> None:
             try:
                 if _parse_ver(importlib.metadata.version("protobuf")) < (7, 36, 1):
                     missing = True
+                tf_ver = _parse_ver(importlib.metadata.version("transformers"))
+                if tf_ver < (4, 57, 3) or tf_ver >= (5, 0, 0):
+                    missing = True
             except Exception:
                 pass
         if missing:
-            _pip_install(BASE_AUDIO_PIP_DEPS)
+            _pip_install(BASE_AUDIO_PIP_DEPS, keep_core=True)
             _purge_modules(("transformers", "accelerate", "huggingface_hub", "google.protobuf", "sentencepiece"))
         state["base"] = True
 
@@ -659,8 +711,14 @@ def _run_asr(job: Dict[str, Any], rt: Dict[str, Any]) -> Dict[str, Any]:
         if isinstance(params.get("extra_params"), dict):
             fw_kw.update(params["extra_params"])
 
+        import librosa  # type: ignore
+        import numpy as np  # type: ignore
+
         with _Heartbeat(f"transcribing with {model_key}"):
-            seg_iter, info = fw_model.transcribe(wav_16k, **fw_kw)
+            # Pass decoded float32 PCM directly to bypass PyAV>=15 `av.open(metadata_errors=...)` breakage
+            audio_f32, _ = librosa.load(wav_16k, sr=16000, mono=True)
+            audio_f32 = np.asarray(audio_f32, dtype=np.float32)
+            seg_iter, info = fw_model.transcribe(audio_f32, **fw_kw)
             parts: List[str] = []
             for seg in seg_iter:
                 seg_dict: Dict[str, Any] = {
@@ -749,7 +807,8 @@ def _run_asr(job: Dict[str, Any], rt: Dict[str, Any]) -> Dict[str, Any]:
 
     elif backend == "qwen_asr":
         if importlib.util.find_spec("qwen_asr") is None:
-            _pip_install(["qwen-asr"])
+            _pip_install(["nagisa", "soynlp", "qwen-omni-utils", "sox"], keep_core=True)
+            _pip_install(["qwen-asr"], no_deps=True)
         import torch  # type: ignore
         from qwen_asr import Qwen3ASRModel  # type: ignore
 
@@ -873,7 +932,8 @@ def _run_tts(job: Dict[str, Any], rt: Dict[str, Any]) -> Dict[str, Any]:
 
     elif backend == "qwen_tts":
         if importlib.util.find_spec("qwen_tts") is None:
-            _pip_install(["qwen-tts"])
+            _pip_install(["sox", "onnxruntime", "einops"], keep_core=True)
+            _pip_install(["qwen-tts"], no_deps=True)
         import torch  # type: ignore
         from qwen_tts import Qwen3TTSModel  # type: ignore
 
@@ -924,7 +984,20 @@ def _run_tts(job: Dict[str, Any], rt: Dict[str, Any]) -> Dict[str, Any]:
 
     elif backend == "chatterbox":
         if importlib.util.find_spec("chatterbox") is None:
-            _pip_install(["chatterbox-tts"])
+            _pip_install(
+                [
+                    "s3tokenizer",
+                    "resemble-perth>=1.0.0",
+                    "conformer==0.3.2",
+                    "pykakasi",
+                    "pyloudnorm",
+                    "omegaconf",
+                    "diffusers>=0.29.0",
+                    "spacy-pkuseg",
+                ],
+                keep_core=True,
+            )
+            _pip_install(["chatterbox-tts"], no_deps=True)
         from chatterbox.tts import ChatterboxTTS  # type: ignore
 
         device = "cuda" if rt.get("cuda_available") else "cpu"

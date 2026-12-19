@@ -115,7 +115,7 @@ if cmd == "exec":
     sys.stderr.write(proc.stderr)
     # Remap returned output_path back to /content/... for download
     sys.exit(proc.returncode)
-if cmd == "restart":
+if cmd == "restart-kernel":
     print("Restarted kernel")
     sys.exit(0)
 if cmd == "stop":

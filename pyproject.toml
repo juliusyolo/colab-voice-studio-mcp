@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "colab-voice-studio-mcp"
-version = "1.0.0"
+version = "1.0.1"
 description = "Universal one-click MCP service to run mainstream open-source AI voice models on Google Colab GPUs (ASR: Whisper v3 Turbo, Faster-Whisper, SenseVoiceSmall, Parakeet-TDT, Qwen3-ASR; TTS & Voice Clone: Kokoro-82M, Qwen3-TTS, Chatterbox, F5-TTS, Bark; Speech-to-Speech: Qwen2.5-Omni 3B/7B, Modular Cascade)."
 readme = "README.md"
 requires-python = ">=3.9"
