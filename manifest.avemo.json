@@ -1,0 +1,370 @@
+{
+  "schemaVersion": "1",
+  "slug": "colab-voice-studio",
+  "version": "1.0.0",
+  "name": "Colab Voice Studio",
+  "summary": "Universal one-click MCP service to run mainstream open-source AI voice models on Google Colab GPUs: ASR (Whisper v3 Turbo, Faster-Whisper, SenseVoice, Parakeet-TDT, Qwen3-ASR), TTS & Voice Clone (Kokoro-82M, Qwen3-TTS, Chatterbox, F5-TTS, Bark), and Speech-to-Speech (Qwen2.5-Omni 3B/7B, Cascade S2S).",
+  "description": "Run mainstream open-source Speech-to-Text (ASR), Text-to-Speech / Zero-Shot Voice Cloning (TTS), and end-to-end Speech-to-Speech (S2S) models on Google Colab GPUs from any environment (macOS, Linux, or Windows) with zero local cloning.\n\n### 3 Core Voice Modalities in One Unified Service (All Built-in Presets Ungated!)\n- **ASR (`voice_transcribe`)**: `whisper-large-v3-turbo`, `whisper-large-v3`, `faster-whisper-large-v3-turbo` (CTranslate2 + Silero VAD), `sensevoice-small` (rich emotion & acoustic event tags), `parakeet-tdt-0.6b-v2` (NVIDIA SOTA English), `qwen3-asr-1.7b` (30 languages + 22 dialects), `custom-asr` — accepts audio or video (`.wav/.mp3/.m4a/.flac/.ogg/.mp4`) and exports JSON/SRT/VTT/TXT.\n- **TTS & Voice Cloning (`voice_synthesize`)**: `kokoro-82m` (fast 24kHz multi-voice), `qwen3-tts-custom` (10 languages + style `instruct`), `qwen3-tts-design` (prompt-to-voice creation), `qwen3-tts-clone` (3-second zero-shot cloning), `chatterbox` (emotion `exaggeration` & `cfg_weight`), `f5-tts` (EN/ZH flow-matching cloning), `bark` (speech + `[laughter]`/`[sighs]` cues), `custom-tts` — outputs `.wav/.mp3/.flac/.ogg`.\n- **Speech-to-Speech (`voice_converse`)**: `qwen2.5-omni-3b`, `qwen2.5-omni-7b` (end-to-end Thinker-Talker audio-in -> text+audio-out with Chelsie/Ethan speakers), `cascade-s2s` (ASR -> LLM -> TTS/Voice Clone), `custom-s2s`.\n\n### One-Time Prerequisites\n1. Install [uv](https://docs.astral.sh/uv/) (`uvx` in PATH). `google-colab-cli` is bundled automatically.\n2. Sign in to Google Colab once in a terminal: `uvx --from google-colab-cli colab --auth oauth2 sessions`.\n3. All built-in open-source voice models are ungated and work without an `HF_TOKEN` (provide `hfToken` only if loading gated custom repos).",
+  "category": "automation",
+  "tags": [
+    "voice",
+    "audio",
+    "asr",
+    "tts",
+    "speech-to-speech",
+    "whisper",
+    "kokoro",
+    "qwen3-tts",
+    "qwen2.5-omni",
+    "google-colab",
+    "mcp"
+  ],
+  "homepageUrl": "https://github.com/juliusyolo/colab-voice-studio-mcp",
+  "docsUrl": "https://github.com/juliusyolo/colab-voice-studio-mcp#readme",
+  "driver": {
+    "kind": "mcp",
+    "transport": "stdio",
+    "command": "uvx",
+    "timeoutMs": 120000,
+    "args": [
+      "--quiet",
+      "--from",
+      "git+https://github.com/juliusyolo/colab-voice-studio-mcp@v1.0.0",
+      "colab-voice-studio-mcp"
+    ],
+    "env": {
+      "COLAB_VOICE_ASR_MODEL": "{{config.defaultAsrModel}}",
+      "COLAB_VOICE_TTS_MODEL": "{{config.defaultTtsModel}}",
+      "COLAB_VOICE_S2S_MODEL": "{{config.defaultS2sModel}}",
+      "COLAB_VOICE_SESSION": "{{config.sessionName}}",
+      "COLAB_GPU": "{{config.defaultGpu}}",
+      "COLAB_HIGH_MEM": "{{config.highMem}}",
+      "COLAB_GPU_FALLBACK_ORDER": "{{config.gpuFallbackOrder}}",
+      "COLAB_VOICE_OUTPUT_DIR": "{{config.outputDir}}",
+      "COLAB_AUTH_MODE": "{{config.authMode}}",
+      "HF_TOKEN": "{{secret.hfToken}}"
+    }
+  },
+  "configSchema": {
+    "defaultAsrModel": {
+      "label": "Default ASR Model",
+      "description": "Default Speech-to-Text preset used when `model` is omitted in `voice_transcribe`.",
+      "type": "string",
+      "enum": [
+        "whisper-large-v3-turbo",
+        "whisper-large-v3",
+        "faster-whisper-large-v3-turbo",
+        "sensevoice-small",
+        "parakeet-tdt-0.6b-v2",
+        "qwen3-asr-1.7b",
+        "custom-asr",
+        "demo"
+      ],
+      "required": false,
+      "defaultValue": "whisper-large-v3-turbo"
+    },
+    "defaultTtsModel": {
+      "label": "Default TTS Model",
+      "description": "Default Text-to-Speech / Voice Clone preset used when `model` is omitted in `voice_synthesize`.",
+      "type": "string",
+      "enum": [
+        "kokoro-82m",
+        "qwen3-tts-custom",
+        "qwen3-tts-design",
+        "qwen3-tts-clone",
+        "chatterbox",
+        "f5-tts",
+        "bark",
+        "custom-tts",
+        "demo"
+      ],
+      "required": false,
+      "defaultValue": "kokoro-82m"
+    },
+    "defaultS2sModel": {
+      "label": "Default S2S Model",
+      "description": "Default Speech-to-Speech preset used when `model` is omitted in `voice_converse`.",
+      "type": "string",
+      "enum": [
+        "qwen2.5-omni-3b",
+        "qwen2.5-omni-7b",
+        "cascade-s2s",
+        "custom-s2s",
+        "demo"
+      ],
+      "required": false,
+      "defaultValue": "qwen2.5-omni-3b"
+    },
+    "defaultGpu": {
+      "label": "Default GPU",
+      "description": "Preferred Colab GPU: AUTO (smart capacity fallback L4 -> A100 -> T4), H100, A100, L4, G4, T4, or CPU.",
+      "type": "string",
+      "enum": ["AUTO", "H100", "A100", "L4", "G4", "T4", "CPU"],
+      "required": false,
+      "defaultValue": "AUTO"
+    },
+    "highMem": {
+      "label": "High-RAM Runtime",
+      "description": "Prefer High-RAM Colab runtime (recommended for Qwen2.5-Omni 7B and multi-model voice workflows).",
+      "type": "boolean",
+      "required": false,
+      "defaultValue": true
+    },
+    "gpuFallbackOrder": {
+      "label": "AUTO GPU Fallback Order",
+      "description": "Comma-separated GPU:hm fallback list walked on Colab HTTP 503 capacity errors.",
+      "type": "string",
+      "required": false,
+      "defaultValue": "L4:hm,L4,A100:hm,T4:hm,T4"
+    },
+    "sessionName": {
+      "label": "Session Name",
+      "description": "Persistent Colab session name reused to keep downloaded voice models warm.",
+      "type": "string",
+      "required": false,
+      "defaultValue": "colab-voice-studio"
+    },
+    "outputDir": {
+      "label": "Output Directory",
+      "description": "Local directory where synthesized audio and transcript files are saved.",
+      "type": "string",
+      "required": false,
+      "defaultValue": "~/colab-voice-outputs"
+    },
+    "authMode": {
+      "label": "Colab Auth Mode",
+      "description": "Google Colab CLI auth mode: oauth2 (browser sign-in) or adc (gcloud ADC).",
+      "type": "string",
+      "enum": ["oauth2", "adc"],
+      "required": false,
+      "defaultValue": "oauth2"
+    }
+  },
+  "secretsSchema": {
+    "hfToken": {
+      "label": "Hugging Face Token (HF_TOKEN)",
+      "description": "Optional Read Token (only needed if loading gated custom Hugging Face repos; all built-in voice presets are ungated).",
+      "required": false
+    }
+  },
+  "actions": [
+    {
+      "name": "voice_list_models",
+      "description": "List built-in open-source ASR, TTS/Voice Clone, and Speech-to-Speech models (optionally filtered by task).",
+      "risk": "read",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "task": { "type": "string", "enum": ["all", "asr", "tts", "s2s"] }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "voice_doctor",
+      "description": "Check Colab CLI, OAuth/ADC login, Compute Units balance, HF_TOKEN, and setup steps.",
+      "risk": "read",
+      "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+    },
+    {
+      "name": "voice_sessions",
+      "description": "List all active Google Colab sessions.",
+      "risk": "read",
+      "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+    },
+    {
+      "name": "voice_status",
+      "description": "Check Colab session status, Compute Units balance, and optional remote GPU/model cache probe.",
+      "risk": "read",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "session_name": { "type": "string" },
+          "probe_remote": { "type": "boolean" }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "voice_start_session",
+      "description": "Provision or reuse a persistent Colab GPU VM (AUTO capacity fallback) and optionally pre-install base voice dependencies.",
+      "risk": "write",
+      "timeoutMs": 300000,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "session_name": { "type": "string" },
+          "gpu": { "type": "string", "enum": ["AUTO", "H100", "A100", "L4", "G4", "T4", "CPU"] },
+          "high_mem": { "type": "boolean" },
+          "model": { "type": "string", "enum": ["whisper-large-v3-turbo", "whisper-large-v3", "faster-whisper-large-v3-turbo", "sensevoice-small", "parakeet-tdt-0.6b-v2", "qwen3-asr-1.7b", "custom-asr", "kokoro-82m", "qwen3-tts-custom", "qwen3-tts-design", "qwen3-tts-clone", "chatterbox", "f5-tts", "bark", "custom-tts", "qwen2.5-omni-3b", "qwen2.5-omni-7b", "cascade-s2s", "custom-s2s", "demo"] },
+          "warmup": { "type": "boolean" },
+          "force_recreate": { "type": "boolean" },
+          "wait_seconds": { "type": "number", "minimum": 0, "maximum": 540 }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "voice_transcribe",
+      "description": "ASR (Speech-to-Text): transcribe or translate an audio/video file on Google Colab using Whisper v3 Turbo/v3, Faster-Whisper, SenseVoice-Small, Parakeet-TDT, Qwen3-ASR 1.7B, or custom HF ASR.",
+      "risk": "write",
+      "timeoutMs": 600000,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "audio_path": { "type": "string", "minLength": 1 },
+          "model": { "type": "string", "enum": ["whisper-large-v3-turbo", "whisper-large-v3", "faster-whisper-large-v3-turbo", "sensevoice-small", "parakeet-tdt-0.6b-v2", "qwen3-asr-1.7b", "custom-asr", "demo"] },
+          "model_id": { "type": "string" },
+          "language": { "type": "string" },
+          "task": { "type": "string", "enum": ["transcribe", "translate"] },
+          "timestamps": { "type": "string", "enum": ["none", "segment", "word"] },
+          "vad_filter": { "type": "boolean" },
+          "use_itn": { "type": "boolean" },
+          "beam_size": { "type": "integer", "minimum": 1, "maximum": 16 },
+          "temperature": { "type": "number", "minimum": 0, "maximum": 2 },
+          "initial_prompt": { "type": "string" },
+          "chunk_length_s": { "type": "integer", "minimum": 5, "maximum": 60 },
+          "batch_size": { "type": "integer", "minimum": 1, "maximum": 32 },
+          "compute_type": { "type": "string", "enum": ["float16", "int8_float16", "int8", "float32"] },
+          "dtype": { "type": "string", "enum": ["auto", "bfloat16", "float16", "float32"] },
+          "output_format": { "type": "string", "enum": ["json", "srt", "vtt", "txt"] },
+          "output_dir": { "type": "string" },
+          "output_name": { "type": "string" },
+          "session_name": { "type": "string" },
+          "gpu": { "type": "string", "enum": ["AUTO", "H100", "A100", "L4", "G4", "T4", "CPU"] },
+          "extra_params": { "type": "object" },
+          "reload_model": { "type": "boolean" },
+          "stop_after": { "type": "boolean" },
+          "wait_seconds": { "type": "number", "minimum": 0, "maximum": 540 }
+        },
+        "required": ["audio_path"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "voice_synthesize",
+      "description": "TTS, Voice Design & Zero-Shot Voice Cloning: synthesize natural speech on Google Colab using Kokoro-82M, Qwen3-TTS (CustomVoice/VoiceDesign/Clone), Chatterbox, F5-TTS, Bark, or custom HF TTS.",
+      "risk": "write",
+      "timeoutMs": 600000,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "text": { "type": "string", "minLength": 1 },
+          "model": { "type": "string", "enum": ["kokoro-82m", "qwen3-tts-custom", "qwen3-tts-design", "qwen3-tts-clone", "chatterbox", "f5-tts", "bark", "custom-tts", "demo"] },
+          "model_id": { "type": "string" },
+          "voice": { "type": "string" },
+          "language": { "type": "string" },
+          "instruct": { "type": "string" },
+          "ref_audio": { "type": "string" },
+          "ref_text": { "type": "string" },
+          "speed": { "type": "number", "minimum": 0.4, "maximum": 2.5 },
+          "exaggeration": { "type": "number", "minimum": 0, "maximum": 2 },
+          "cfg_weight": { "type": "number", "minimum": 0, "maximum": 5 },
+          "temperature": { "type": "number", "minimum": 0, "maximum": 2 },
+          "nfe_step": { "type": "integer", "minimum": 8, "maximum": 128 },
+          "remove_silence": { "type": "boolean" },
+          "seed": { "type": "integer" },
+          "dtype": { "type": "string", "enum": ["auto", "bfloat16", "float16", "float32"] },
+          "output_format": { "type": "string", "enum": ["wav", "mp3", "flac", "ogg"] },
+          "output_dir": { "type": "string" },
+          "output_name": { "type": "string" },
+          "session_name": { "type": "string" },
+          "gpu": { "type": "string", "enum": ["AUTO", "H100", "A100", "L4", "G4", "T4", "CPU"] },
+          "extra_params": { "type": "object" },
+          "reload_model": { "type": "boolean" },
+          "stop_after": { "type": "boolean" },
+          "wait_seconds": { "type": "number", "minimum": 0, "maximum": 540 }
+        },
+        "required": ["text"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "voice_converse",
+      "description": "Speech-to-Speech (S2S): send spoken audio (and/or text) to Qwen2.5-Omni 3B/7B or Modular Cascade S2S and receive both text and spoken audio reply locally.",
+      "risk": "write",
+      "timeoutMs": 600000,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "audio_path": { "type": "string" },
+          "text_prompt": { "type": "string" },
+          "system_prompt": { "type": "string" },
+          "model": { "type": "string", "enum": ["qwen2.5-omni-3b", "qwen2.5-omni-7b", "cascade-s2s", "custom-s2s", "demo"] },
+          "model_id": { "type": "string" },
+          "speaker": { "type": "string" },
+          "ref_audio": { "type": "string" },
+          "ref_text": { "type": "string" },
+          "language": { "type": "string" },
+          "return_audio": { "type": "boolean" },
+          "max_new_tokens": { "type": "integer", "minimum": 16, "maximum": 1024 },
+          "temperature": { "type": "number", "minimum": 0, "maximum": 2 },
+          "quantization": { "type": "string", "enum": ["auto", "none", "bnb-4bit", "bnb-8bit"] },
+          "dtype": { "type": "string", "enum": ["auto", "bfloat16", "float16", "float32"] },
+          "asr_model": { "type": "string" },
+          "llm_model_id": { "type": "string" },
+          "tts_model": { "type": "string" },
+          "seed": { "type": "integer" },
+          "output_format": { "type": "string", "enum": ["wav", "mp3", "flac", "ogg"] },
+          "output_dir": { "type": "string" },
+          "output_name": { "type": "string" },
+          "session_name": { "type": "string" },
+          "gpu": { "type": "string", "enum": ["AUTO", "H100", "A100", "L4", "G4", "T4", "CPU"] },
+          "extra_params": { "type": "object" },
+          "reload_model": { "type": "boolean" },
+          "stop_after": { "type": "boolean" },
+          "wait_seconds": { "type": "number", "minimum": 0, "maximum": 540 }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "voice_job_status",
+      "description": "Poll a running background voice job (waiting up to wait_seconds) or list recent jobs if job_id is omitted.",
+      "risk": "read",
+      "timeoutMs": 120000,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "job_id": { "type": "string" },
+          "wait_seconds": { "type": "number", "minimum": 0, "maximum": 540 }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "voice_job_cancel",
+      "description": "Cancel a running local background voice job process by job_id.",
+      "risk": "write",
+      "inputSchema": {
+        "type": "object",
+        "properties": { "job_id": { "type": "string" } },
+        "required": ["job_id"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "voice_restart_kernel",
+      "description": "Restart the remote Colab kernel to clear VRAM and cached voice models without terminating the VM.",
+      "risk": "write",
+      "inputSchema": {
+        "type": "object",
+        "properties": { "session_name": { "type": "string" } },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "voice_stop_session",
+      "description": "Terminate one or all active Colab GPU sessions immediately to stop Compute Units billing.",
+      "risk": "destructive",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "session_name": { "type": "string" },
+          "stop_all": { "type": "boolean" }
+        },
+        "additionalProperties": false
+      }
+    }
+  ]
+}

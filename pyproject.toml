@@ -1,0 +1,37 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "colab-voice-studio-mcp"
+version = "1.0.0"
+description = "Universal one-click MCP service to run mainstream open-source AI voice models on Google Colab GPUs (ASR: Whisper v3 Turbo, Faster-Whisper, SenseVoiceSmall, Parakeet-TDT, Qwen3-ASR; TTS & Voice Clone: Kokoro-82M, Qwen3-TTS, Chatterbox, F5-TTS, Bark; Speech-to-Speech: Qwen2.5-Omni 3B/7B, Modular Cascade)."
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+authors = [{ name = "Julius" }]
+keywords = [
+  "mcp",
+  "google-colab",
+  "asr",
+  "tts",
+  "speech-to-speech",
+  "whisper",
+  "kokoro",
+  "qwen3-tts",
+  "qwen2.5-omni",
+  "chatterbox",
+  "f5-tts",
+  "sensevoice",
+  "voice-clone",
+]
+dependencies = [
+  "google-colab-cli>=0.8.0",
+]
+
+[project.scripts]
+colab-voice-studio-mcp = "colab_voice_studio.mcp_server:main"
+colab-voice-studio = "colab_voice_studio.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
