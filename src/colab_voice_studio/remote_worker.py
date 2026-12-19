@@ -40,7 +40,7 @@ RESULT_SENTINEL = "__COLAB_VOICE_STUDIO_RESULT_JSON__:"
 BASE_AUDIO_PIP_DEPS = [
     "transformers>=4.57.3,<5.0.0",
     "accelerate>=1.3.0",
-    "huggingface_hub>=0.30.0",
+    "huggingface-hub>=0.34.0,<1.0",
     "hf_xet>=1.0.0",
     "soundfile>=0.12.1",
     "librosa>=0.10.2",
@@ -192,6 +192,7 @@ def _pip_install(packages: List[str], *, no_deps: bool = False, keep_core: bool 
             if before.get(core_pkg):
                 lines.append(f"{core_pkg}=={before[core_pkg]}")
         lines.append("transformers>=4.57.3,<5.0.0")
+        lines.append("huggingface-hub>=0.34.0,<1.0")
         if lines:
             fd, constraints_path = tempfile.mkstemp(prefix="voice_constraints_", suffix=".txt")
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
@@ -993,7 +994,7 @@ def _run_tts(job: Dict[str, Any], rt: Dict[str, Any]) -> Dict[str, Any]:
                     "pykakasi",
                     "pyloudnorm",
                     "omegaconf",
-                    "diffusers>=0.29.0",
+                    "diffusers>=0.29.0,<0.37.0",
                     "spacy-pkuseg",
                 ],
                 keep_core=True,
