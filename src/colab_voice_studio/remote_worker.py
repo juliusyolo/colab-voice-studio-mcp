@@ -31,6 +31,8 @@ import tempfile
 import threading
 import time
 import traceback
+import urllib.parse
+import urllib.request
 import wave
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -1353,6 +1355,68 @@ def _run_s2s(job: Dict[str, Any], rt: Dict[str, Any]) -> Dict[str, Any]:
     raise ValueError(f"Unsupported S2S backend: {backend}")
 
 
+def _materialize_remote_url(value: Optional[str], label: str, jid: str, default_ext: str = ".wav") -> Optional[str]:
+    if not value or not str(value).strip():
+        return None
+    raw = str(value).strip()
+    if not raw.lower().startswith(("http://", "https://")):
+        return raw
+    root = os.environ.get("COLAB_VOICE_REMOTE_ROOT") or "/content/colab_voice_studio_worker"
+    in_dir = Path(root) / "inputs"
+    in_dir.mkdir(parents=True, exist_ok=True)
+    ct_map = {
+        "audio/wav": ".wav",
+        "audio/x-wav": ".wav",
+        "audio/mpeg": ".mp3",
+        "audio/flac": ".flac",
+        "audio/ogg": ".ogg",
+        "audio/mp4": ".m4a",
+        "audio/aac": ".aac",
+        "video/mp4": ".mp4",
+        "video/quicktime": ".mov",
+        "video/webm": ".webm",
+    }
+    valid_exts = {".wav", ".mp3", ".flac", ".ogg", ".m4a", ".aac", ".opus", ".mp4", ".mov", ".mkv", ".webm"}
+    last_exc: Optional[Exception] = None
+    data = b""
+    ctype = ""
+    for attempt in range(4):
+        req = urllib.request.Request(raw, headers={"User-Agent": "colab-voice-studio/1.0.4"})
+        try:
+            with urllib.request.urlopen(req, timeout=180) as resp:
+                data = resp.read()
+                ctype = (resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+            last_exc = None
+            break
+        except Exception as exc:
+            last_exc = exc
+            if attempt < 3:
+                time.sleep(1.5 * (attempt + 1))
+    if last_exc is not None:
+        raise RuntimeError(f"Colab worker failed to download {label} URL: {last_exc}") from last_exc
+    if not data:
+        raise RuntimeError(f"Colab worker downloaded empty {label} URL.")
+    ext = Path(urllib.parse.urlparse(raw).path).suffix.lower()
+    if ext not in valid_exts:
+        ext = ct_map.get(ctype, default_ext)
+    dest = in_dir / f"{label}_{jid}{ext}"
+    dest.write_bytes(data)
+    print(f"[colab-voice-studio] Downloaded {label} directly on Colab ({len(data)} bytes) -> {dest}", flush=True)
+    return str(dest)
+
+
+def _materialize_job_urls(job: Dict[str, Any]) -> Dict[str, Any]:
+    jid = str(job.get("job_id") or "job")
+    out = dict(job)
+    for key, label, dext in (
+        ("audio_path", "audio", ".wav"),
+        ("ref_audio_path", "ref_audio", ".wav"),
+    ):
+        if out.get(key):
+            out[key] = _materialize_remote_url(str(out[key]), label, jid, default_ext=dext)
+    return out
+
+
 def _run_job(job: Dict[str, Any]) -> Dict[str, Any]:
     action = str(job.get("action") or "probe").strip().lower()
     rt = probe_runtime()
@@ -1361,6 +1425,7 @@ def _run_job(job: Dict[str, Any]) -> Dict[str, Any]:
     if action == "warmup":
         _ensure_base_deps()
         return {"ok": True, "action": "warmup", "model": job.get("model"), "runtime": probe_runtime()}
+    job = _materialize_job_urls(job)
     if action == "transcribe":
         return _run_asr(job, rt)
     if action == "synthesize":

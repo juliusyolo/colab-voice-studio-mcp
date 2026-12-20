@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import ipaddress
 import json
 import os
 import re
@@ -12,10 +13,12 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.parse
+import urllib.request
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Tuple, Union
 
 from .config import VoiceStudioConfig, normalize_gpu, normalize_tpu
 from .models import VOICE_MODELS, list_models_payload, normalize_voice_model
@@ -156,6 +159,94 @@ def _redact_args(args: List[str]) -> str:
 def _match_any(text: str, patterns: Tuple[str, ...]) -> bool:
     low = text.lower()
     return any(p in low for p in patterns)
+
+
+_AUDIO_EXTS = {".wav", ".mp3", ".flac", ".ogg", ".m4a", ".aac", ".opus", ".mp4", ".mov", ".mkv", ".webm"}
+_CT_TO_EXT = {
+    "audio/wav": ".wav",
+    "audio/x-wav": ".wav",
+    "audio/mpeg": ".mp3",
+    "audio/flac": ".flac",
+    "audio/ogg": ".ogg",
+    "audio/mp4": ".m4a",
+    "audio/aac": ".aac",
+    "video/mp4": ".mp4",
+    "video/quicktime": ".mov",
+    "video/webm": ".webm",
+}
+
+
+def _is_remote_public_http_url(value: Optional[str]) -> bool:
+    if not value:
+        return False
+    raw = str(value).strip()
+    if not raw.lower().startswith(("http://", "https://")):
+        return False
+    host = (urllib.parse.urlparse(raw).hostname or "").lower()
+    if not host or host in {"localhost"} or host.endswith((".local", ".internal", ".localhost")):
+        return False
+    try:
+        ip = ipaddress.ip_address(host)
+        if (
+            ip.is_private
+            or ip.is_loopback
+            or ip.is_link_local
+            or ip.is_reserved
+            or ip.is_multicast
+            or ip.is_unspecified
+        ):
+            return False
+    except ValueError:
+        pass
+    return True
+
+
+def _input_stem(src: Union[Path, str], default: str = "audio") -> str:
+    if isinstance(src, str):
+        return Path(urllib.parse.urlparse(src).path).stem or default
+    return src.stem or default
+
+
+def _resolve_audio_input(
+    value: Optional[str], label: str, tmpdir: Path, default_ext: str = ".wav"
+) -> Optional[Union[Path, str]]:
+    if not value or not str(value).strip():
+        return None
+    raw = str(value).strip()
+    if _is_remote_public_http_url(raw):
+        return raw
+    if raw.lower().startswith(("http://", "https://")):
+        last_exc: Optional[Exception] = None
+        data = b""
+        ctype = ""
+        for attempt in range(4):
+            req = urllib.request.Request(raw, headers={"User-Agent": "colab-voice-studio/1.0.4"})
+            try:
+                with urllib.request.urlopen(req, timeout=180) as resp:
+                    data = resp.read()
+                    ctype = (resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+                last_exc = None
+                break
+            except Exception as exc:
+                last_exc = exc
+                if attempt < 3:
+                    time.sleep(1.5 * (attempt + 1))
+        if last_exc is not None:
+            raise ColabVoiceError(f"Failed to download {label} URL: {last_exc}") from last_exc
+        if not data:
+            raise ColabVoiceError(f"Downloaded {label} URL is empty.")
+        url_path = Path(urllib.parse.urlparse(raw).path)
+        ext = url_path.suffix.lower()
+        if ext not in _AUDIO_EXTS:
+            ext = _CT_TO_EXT.get(ctype, default_ext)
+        stem = _sanitize_slug(url_path.stem or label, 20)
+        dest = tmpdir / f"{stem}{ext}"
+        dest.write_bytes(data)
+        return dest
+    p = Path(os.path.expanduser(raw)).resolve()
+    if not p.is_file():
+        raise FileNotFoundError(f"{label} not found: {p}")
+    return p
 
 
 def _normalize_audio_ext(output_format: Optional[str]) -> str:
@@ -556,7 +647,7 @@ class ColabVoiceClient:
                 timeout=90,
             )
         if need_up:
-            self._run_colab(["upload", "-s", name, str(wp), f"{self.config.remote_root}/worker.py"], timeout=120)
+            self._run_colab(["upload", "-s", name, str(wp), f"{self.config.remote_root}/worker.py"], timeout=120, retry_transient=True)
             st["remote_root"] = self.config.remote_root
             st["worker_sha256"] = whash
             st["synced_at"] = time.time()
@@ -707,7 +798,7 @@ class ColabVoiceClient:
         model: str,
         merged: Dict[str, Any],
         allow_auto: bool,
-        local_uploads: List[Tuple[str, Path]],
+        local_uploads: List[Tuple[str, Union[Path, str]]],
         job_builder: Any,
     ) -> Tuple[Dict[str, Any], bool]:
         recreated = False
@@ -734,9 +825,12 @@ class ColabVoiceClient:
                     self._ensure_worker(name, force=False)
                 uploaded_map: Dict[str, str] = {}
                 for key, local_p in local_uploads:
-                    r_path = f"{self.config.remote_root}/inputs/{key}_{uuid.uuid4().hex[:8]}{local_p.suffix or '.wav'}"
-                    self._run_colab(["upload", "-s", name, str(local_p), r_path], timeout=180, retry_transient=True)
-                    uploaded_map[key] = r_path
+                    if isinstance(local_p, str):
+                        uploaded_map[key] = local_p
+                    else:
+                        r_path = f"{self.config.remote_root}/inputs/{key}_{uuid.uuid4().hex[:8]}{local_p.suffix or '.wav'}"
+                        self._run_colab(["upload", "-s", name, str(local_p), r_path], timeout=180, retry_transient=True)
+                        uploaded_map[key] = r_path
                 job_payload = job_builder(uploaded_map)
                 remote_res = self._execute_worker(name, job_payload, wall_timeout=self.config.job_wall_timeout)
                 break
@@ -783,10 +877,6 @@ class ColabVoiceClient:
         auto_start: Optional[bool] = None,
         stop_after: bool = False,
     ) -> Dict[str, Any]:
-        src = Path(os.path.expanduser(audio_path)).resolve()
-        if not src.is_file():
-            raise FileNotFoundError(f"Input audio/video file not found: {src}")
-
         cmodel = normalize_voice_model(model, expected_task="asr") if model is not None else self.config.default_asr_model
         name = session_name or self.config.session_name
         cgpu = normalize_gpu(gpu) if gpu is not None else self.config.gpu
@@ -801,46 +891,49 @@ class ColabVoiceClient:
         ext = _normalize_transcript_ext(merged.get("output_format"))
         jid = uuid.uuid4().hex[:10]
         ts = time.strftime("%Y%m%d_%H%M%S")
-        if output_name:
-            safe_name = os.path.basename(output_name.strip())
-            if safe_name in {"", ".", ".."}:
-                raise ValueError(f"Invalid output_name: '{output_name}'")
-            if not os.path.splitext(safe_name)[1]:
-                safe_name += ext
-        else:
-            safe_name = f"asr_{_sanitize_slug(cmodel, 18)}_{ts}_{_sanitize_slug(src.stem, 18)}_{jid}{ext}"
-
-        remote_out = f"{self.config.remote_root}/outputs/{safe_name}"
         t0 = time.time()
-        with self._session_lock(name):
-            remote_res, recreated = self._run_remote_with_heal(
-                name=name,
-                gpu=cgpu,
-                model=cmodel,
-                merged=merged,
-                allow_auto=allow_auto,
-                local_uploads=[("audio", src)],
-                job_builder=lambda up: {
-                    "action": "transcribe",
-                    "job_id": jid,
-                    "model": cmodel,
-                    "audio_path": up["audio"],
-                    "output_path": remote_out,
-                    "params": merged,
-                    "reload_model": reload_model,
-                },
-            )
-            local_out: Optional[Path] = None
-            if remote_res.get("output_path"):
-                local_out = out_dir / safe_name
-                self._run_colab(
-                    ["download", "-s", name, str(remote_res["output_path"]), str(local_out)],
-                    timeout=120,
-                    retry_transient=True,
+        with tempfile.TemporaryDirectory(prefix="colab_voice_in_") as in_tmp:
+            src = _resolve_audio_input(audio_path, "Input audio/video file", Path(in_tmp), default_ext=".wav")
+            assert src is not None
+            if output_name:
+                safe_name = os.path.basename(output_name.strip())
+                if safe_name in {"", ".", ".."}:
+                    raise ValueError(f"Invalid output_name: '{output_name}'")
+                if not os.path.splitext(safe_name)[1]:
+                    safe_name += ext
+            else:
+                safe_name = f"asr_{_sanitize_slug(cmodel, 18)}_{ts}_{_sanitize_slug(_input_stem(src), 18)}_{jid}{ext}"
+
+            remote_out = f"{self.config.remote_root}/outputs/{safe_name}"
+            with self._session_lock(name):
+                remote_res, recreated = self._run_remote_with_heal(
+                    name=name,
+                    gpu=cgpu,
+                    model=cmodel,
+                    merged=merged,
+                    allow_auto=allow_auto,
+                    local_uploads=[("audio", src)],
+                    job_builder=lambda up: {
+                        "action": "transcribe",
+                        "job_id": jid,
+                        "model": cmodel,
+                        "audio_path": up["audio"],
+                        "output_path": remote_out,
+                        "params": merged,
+                        "reload_model": reload_model,
+                    },
                 )
-            if stop_after:
-                self._run_colab(["stop", "-s", name], check=False, timeout=60)
-                self._clear_sync(name)
+                local_out: Optional[Path] = None
+                if remote_res.get("output_path"):
+                    local_out = out_dir / safe_name
+                    self._run_colab(
+                        ["download", "-s", name, str(remote_res["output_path"]), str(local_out)],
+                        timeout=120,
+                        retry_transient=True,
+                    )
+                if stop_after:
+                    self._run_colab(["stop", "-s", name], check=False, timeout=60)
+                    self._clear_sync(name)
 
         return {
             "ok": True,
@@ -887,12 +980,6 @@ class ColabVoiceClient:
             raise ValueError("`text` must be a non-empty string.")
 
         cmodel = normalize_voice_model(model, expected_task="tts") if model is not None else self.config.default_tts_model
-        uploads: List[Tuple[str, Path]] = []
-        if ref_audio:
-            rp = Path(os.path.expanduser(ref_audio)).resolve()
-            if not rp.is_file():
-                raise FileNotFoundError(f"Reference audio not found: {rp}")
-            uploads.append(("ref_audio", rp))
 
         name = session_name or self.config.session_name
         cgpu = normalize_gpu(gpu) if gpu is not None else self.config.gpu
@@ -918,34 +1005,39 @@ class ColabVoiceClient:
 
         remote_out = f"{self.config.remote_root}/outputs/{safe_name}"
         t0 = time.time()
-        with self._session_lock(name):
-            remote_res, recreated = self._run_remote_with_heal(
-                name=name,
-                gpu=cgpu,
-                model=cmodel,
-                merged=merged,
-                allow_auto=allow_auto,
-                local_uploads=uploads,
-                job_builder=lambda up: {
-                    "action": "synthesize",
-                    "job_id": jid,
-                    "model": cmodel,
-                    "text": text,
-                    "ref_audio_path": up.get("ref_audio"),
-                    "output_path": remote_out,
-                    "params": merged,
-                    "reload_model": reload_model,
-                },
-            )
-            local_out = out_dir / safe_name
-            self._run_colab(
-                ["download", "-s", name, str(remote_res["output_path"]), str(local_out)],
-                timeout=180,
-                retry_transient=True,
-            )
-            if stop_after:
-                self._run_colab(["stop", "-s", name], check=False, timeout=60)
-                self._clear_sync(name)
+        with tempfile.TemporaryDirectory(prefix="colab_voice_in_") as in_tmp:
+            uploads: List[Tuple[str, Union[Path, str]]] = []
+            rp = _resolve_audio_input(ref_audio, "Reference audio", Path(in_tmp), default_ext=".wav")
+            if rp is not None:
+                uploads.append(("ref_audio", rp))
+            with self._session_lock(name):
+                remote_res, recreated = self._run_remote_with_heal(
+                    name=name,
+                    gpu=cgpu,
+                    model=cmodel,
+                    merged=merged,
+                    allow_auto=allow_auto,
+                    local_uploads=uploads,
+                    job_builder=lambda up: {
+                        "action": "synthesize",
+                        "job_id": jid,
+                        "model": cmodel,
+                        "text": text,
+                        "ref_audio_path": up.get("ref_audio"),
+                        "output_path": remote_out,
+                        "params": merged,
+                        "reload_model": reload_model,
+                    },
+                )
+                local_out = out_dir / safe_name
+                self._run_colab(
+                    ["download", "-s", name, str(remote_res["output_path"]), str(local_out)],
+                    timeout=180,
+                    retry_transient=True,
+                )
+                if stop_after:
+                    self._run_colab(["stop", "-s", name], check=False, timeout=60)
+                    self._clear_sync(name)
 
         return {
             "ok": True,
@@ -993,17 +1085,6 @@ class ColabVoiceClient:
             raise ValueError("Provide at least `audio_path` or `text_prompt` for speech-to-speech conversation.")
 
         cmodel = normalize_voice_model(model, expected_task="s2s") if model is not None else self.config.default_s2s_model
-        uploads: List[Tuple[str, Path]] = []
-        if audio_path:
-            ap = Path(os.path.expanduser(audio_path)).resolve()
-            if not ap.is_file():
-                raise FileNotFoundError(f"Input audio file not found: {ap}")
-            uploads.append(("audio", ap))
-        if ref_audio:
-            rp = Path(os.path.expanduser(ref_audio)).resolve()
-            if not rp.is_file():
-                raise FileNotFoundError(f"Reference voice audio not found: {rp}")
-            uploads.append(("ref_audio", rp))
 
         name = session_name or self.config.session_name
         cgpu = normalize_gpu(gpu) if gpu is not None else self.config.gpu
@@ -1029,37 +1110,46 @@ class ColabVoiceClient:
 
         remote_out = f"{self.config.remote_root}/outputs/{safe_name}"
         t0 = time.time()
-        with self._session_lock(name):
-            remote_res, recreated = self._run_remote_with_heal(
-                name=name,
-                gpu=cgpu,
-                model=cmodel,
-                merged=merged,
-                allow_auto=allow_auto,
-                local_uploads=uploads,
-                job_builder=lambda up: {
-                    "action": "converse",
-                    "job_id": jid,
-                    "model": cmodel,
-                    "audio_path": up.get("audio"),
-                    "text_prompt": text_prompt,
-                    "ref_audio_path": up.get("ref_audio"),
-                    "output_path": remote_out,
-                    "params": merged,
-                    "reload_model": reload_model,
-                },
-            )
-            local_out: Optional[Path] = None
-            if remote_res.get("output_path"):
-                local_out = out_dir / safe_name
-                self._run_colab(
-                    ["download", "-s", name, str(remote_res["output_path"]), str(local_out)],
-                    timeout=180,
-                    retry_transient=True,
+        with tempfile.TemporaryDirectory(prefix="colab_voice_in_") as in_tmp:
+            in_tmp_p = Path(in_tmp)
+            uploads: List[Tuple[str, Union[Path, str]]] = []
+            ap = _resolve_audio_input(audio_path, "Input audio file", in_tmp_p, default_ext=".wav")
+            if ap is not None:
+                uploads.append(("audio", ap))
+            rp = _resolve_audio_input(ref_audio, "Reference voice audio", in_tmp_p, default_ext=".wav")
+            if rp is not None:
+                uploads.append(("ref_audio", rp))
+            with self._session_lock(name):
+                remote_res, recreated = self._run_remote_with_heal(
+                    name=name,
+                    gpu=cgpu,
+                    model=cmodel,
+                    merged=merged,
+                    allow_auto=allow_auto,
+                    local_uploads=uploads,
+                    job_builder=lambda up: {
+                        "action": "converse",
+                        "job_id": jid,
+                        "model": cmodel,
+                        "audio_path": up.get("audio"),
+                        "text_prompt": text_prompt,
+                        "ref_audio_path": up.get("ref_audio"),
+                        "output_path": remote_out,
+                        "params": merged,
+                        "reload_model": reload_model,
+                    },
                 )
-            if stop_after:
-                self._run_colab(["stop", "-s", name], check=False, timeout=60)
-                self._clear_sync(name)
+                local_out: Optional[Path] = None
+                if remote_res.get("output_path"):
+                    local_out = out_dir / safe_name
+                    self._run_colab(
+                        ["download", "-s", name, str(remote_res["output_path"]), str(local_out)],
+                        timeout=180,
+                        retry_transient=True,
+                    )
+                if stop_after:
+                    self._run_colab(["stop", "-s", name], check=False, timeout=60)
+                    self._clear_sync(name)
 
         return {
             "ok": True,
